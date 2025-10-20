@@ -27,10 +27,8 @@ import transformers
 from transformers import RobertaTokenizer, RobertaConfig, RobertaModel, RobertaForSequenceClassification
 
 from spiral import ronin
-# TriGraph精简版：删除不需要的导入
-# from Model.models import ... (已删除Model目录)
-from GraphCodeBERT import GraphCodeBert, InputFeatures, parsers, extract_dataflow, extract_ast_subcode
-# from two_stage_utils import sliding_window (不需要，代码拆分已简化)
+# TriGraph精简版：移除 DFG 依赖
+from GraphCodeBERT import GraphCodeBert, InputFeatures
 
 
 logger = logging.getLogger(__name__)
@@ -45,6 +43,20 @@ def set_seed(seed=42):
     torch.manual_seed(seed)
     torch.cuda.manual_seed(seed)
     torch.backends.cudnn.deterministic = True
+
+
+def simple_code_tokenize(code):
+    """
+    简单的代码分词 - 不依赖 tree-sitter
+    将代码按空格和常见符号分割
+    """
+    import re
+    # 在符号周围添加空格
+    code = re.sub(r'([(){}\[\],;:.])', r' \1 ', code)
+    code = re.sub(r'([<>=!+\-*/&|^%])', r' \1 ', code)
+    # 分割并过滤空字符串
+    tokens = [t for t in code.split() if t.strip()]
+    return tokens
 
 
 def convert_examples_to_features(item):
@@ -63,55 +75,31 @@ def convert_examples_to_features(item):
     if not hasattr(args, "no_comments"):
         args.remove_comments = True
     if return_item in [return_items[0], return_items[1], return_items[3], return_items[5], ]:
-        # *********************萌萌哒***********************
-        # code
-        parser = parsers[args.lang]
-
-        # extract data flow
-        dfg = []
-        if extracted_string_token is None:  # extracted_string_token 不是 None，后面就没有 dfg 了
-            extracted_string_token, dfg = extract_dataflow(js_original_string, parser, args.lang,
-                                                           remove_comments=args.remove_comments)
-        else:
-            pass
-        code_tokens = extracted_string_token.copy()
-        code_tokens = [tokenizer.tokenize('@ ' + x)[1:] if idx != 0 else tokenizer.tokenize(x) for idx, x in
-                       enumerate(code_tokens)]
-        ori2cur_pos = {}
-        ori2cur_pos[-1] = (0, 0)
-        for i in range(len(code_tokens)):
-            ori2cur_pos[i] = (ori2cur_pos[i - 1][1], ori2cur_pos[i - 1][1] + len(code_tokens[i]))
+        # 简化版代码处理 - 不使用 DFG
+        if extracted_string_token is None:
+            # 使用简单分词
+            extracted_string_token = simple_code_tokenize(js_original_string)
+        
+        # Tokenize each token
+        code_tokens = [tokenizer.tokenize('@ ' + x)[1:] if idx != 0 else tokenizer.tokenize(x) 
+                       for idx, x in enumerate(extracted_string_token)]
         code_tokens = [y for x in code_tokens for y in x]
-        # truncating
-        code_tokens = code_tokens[:args.code_length + args.data_flow_length - 2 - min(len(dfg), args.data_flow_length)]
+        
+        # Truncating (no DFG space needed)
+        code_tokens = code_tokens[:args.code_length - 2]
         code_tokens = [tokenizer.cls_token] + code_tokens + [tokenizer.sep_token]
-        if return_item == "code_string_noDFG":  # "code_string_noDFG"
-            code_string = tokenizer.convert_tokens_to_string(code_tokens[1:-1])  # 去掉 cls, end
+        
+        if return_item in ["code_string_noDFG", return_items[3]]:
+            code_string = tokenizer.convert_tokens_to_string(code_tokens[1:-1])
             return code_string
 
         code_ids = tokenizer.convert_tokens_to_ids(code_tokens)
         position_idx = [i + tokenizer.pad_token_id + 1 for i in range(len(code_tokens))]
-        dfg = dfg[:args.code_length + args.data_flow_length - len(code_tokens)]
-        code_tokens += [x[0] for x in dfg]
-        if return_item == return_items[3]:  # "code_string"
-            code_string = tokenizer.convert_tokens_to_string(code_tokens[1:-1])  # 去掉 cls, end
-            return code_string
-
-        position_idx += [0 for x in dfg]
-        code_ids += [tokenizer.unk_token_id for x in dfg]
-        padding_length = args.code_length + args.data_flow_length - len(code_ids)
+        
+        # Padding
+        padding_length = args.code_length - len(code_ids)
         position_idx += [tokenizer.pad_token_id] * padding_length
         code_ids += [tokenizer.pad_token_id] * padding_length
-        # reindex
-        reverse_index = {}
-        for idx, x in enumerate(dfg):
-            reverse_index[x[1]] = idx
-        for idx, x in enumerate(dfg):
-            dfg[idx] = x[:-1] + ([reverse_index[i] for i in x[-1] if i in reverse_index],)
-        dfg_to_dfg = [x[-1] for x in dfg]
-        dfg_to_code = [ori2cur_pos[x[1]] for x in dfg]
-        length = len([tokenizer.cls_token])
-        dfg_to_code = [(x[0] + length, x[1] + length) for x in dfg_to_code]
 
     if return_item in [return_items[0], return_items[2], return_items[4], ]:
         # *********************萌萌哒***********************
@@ -129,10 +117,9 @@ def convert_examples_to_features(item):
 
     output_dict = {
         "code_tokens": code_tokens, "code_ids": code_ids, "position_idx": position_idx,
-        "dfg_to_code": dfg_to_code, "dfg_to_dfg": dfg_to_dfg, "nl_tokens": nl_tokens,
-        "nl": nl, "nl_ids": nl_ids, "js_url": js_url, "js_original_string": js_original_string,
+        "nl_tokens": nl_tokens, "nl": nl, "nl_ids": nl_ids, 
+        "js_url": js_url, "js_original_string": js_original_string,
         "extracted_string_token": extracted_string_token,
-
     }
     return output_dict
 

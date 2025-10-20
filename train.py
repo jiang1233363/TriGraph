@@ -439,14 +439,12 @@ def evaluate_model(model, eval_dataset, device, batch_size=256):
         logger.info("   编码codes (使用AST/CFG/DDG图)...")
         
         raw_codes = eval_dataset.retrieval_raw_code_base
-        code_tokens = eval_dataset.retrieval_code_base_tokened
         
         for i in tqdm(range(0, len(raw_codes), batch_size), desc="Encoding codes"):
             batch_codes = raw_codes[i:i+batch_size]
-            batch_tokens = code_tokens[i:i+batch_size].to(device)
             
             batch_vecs = []
-            for j, code_text in enumerate(batch_codes):
+            for code_text in batch_codes:
                 try:
                     # 构建图
                     ast_graph, cfg_graph, ddg_graph = model.build_graphs(code_text)
@@ -472,10 +470,19 @@ def evaluate_model(model, eval_dataset, device, batch_size=256):
                         # Fallback
                         raise ValueError("No valid graph")
                         
-                except:
-                    # Fallback: 使用token编码
-                    token = batch_tokens[j:j+1]
-                    code_output = model.nl_encoder(token, attention_mask=token.ne(1))
+                except Exception as e:
+                    # Fallback: 直接tokenize原始代码并编码
+                    code_tokens = model.tokenizer(
+                        code_text,
+                        max_length=256,
+                        padding='max_length',
+                        truncation=True,
+                        return_tensors='pt'
+                    ).to(device)
+                    code_output = model.nl_encoder(
+                        code_tokens['input_ids'],
+                        attention_mask=code_tokens['attention_mask']
+                    )
                     batch_vecs.append(code_output[1].squeeze(0).cpu())
             
             batch_vec = torch.stack(batch_vecs)
